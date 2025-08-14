@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Gantt — Google Sheets (Netlify Proxy)</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+<style>
+  body{margin:0;font-family:system-ui,Segoe UI,Roboto,Arial;background:#0b0d12;color:#e6ebf5}
+  .wrap{max-width:1100px;margin:24px auto;padding:0 16px}
+  .card{background:#11141b;border:1px solid #1f2430;border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+  label{font-size:12px;color:#8a93a6;display:block;margin-bottom:6px}
+  input[type=text]{width:100%;padding:10px 12px;border-radius:10px;border:1px solid #1f2430;background:#0d1117;color:#e6ebf5}
+  .btn{background:#4cc9f0;color:#001019;padding:10px 14px;border:0;border-radius:10px;font-weight:600;cursor:pointer}
+  .muted{font-size:12px;color:#8a93a6}
+  .chip{background:#1a1f2a;border:1px solid #1f2430;padding:6px 10px;border-radius:999px;font-size:12px;color:#8a93a6;display:inline-block;margin-right:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 style="margin:0 0 12px 0;font-size:22px">Gantt — Google Sheets (Netlify Proxy)</h1>
+  <div class="card" style="margin-bottom:16px">
+    <label>Paste your Google Sheets share link (…/edit#gid=...)</label>
+    <input id="sheetUrl" type="text" placeholder="https://docs.google.com/spreadsheets/d/FILE_ID/edit#gid=1463166744"/>
+    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+      <button class="btn" id="save">Save URL</button>
+      <button class="btn" id="refresh">Refresh</button>
+      <button class="btn" id="test">Test link</button>
+    </div>
+    <div class="muted" id="note" style="margin-top:8px">This site uses a Netlify Function to fetch your Sheet as CSV (bypasses browser CORS). Edits in your Sheet show up on refresh.</div>
+  </div>
+  <div class="card">
+    <div id="chart" style="width:100%;height:560px"></div>
+    <div><span class="chip" id="updated">Waiting for link…</span><span class="chip" id="using"></span></div>
+  </div>
+</div>
+<script>
+  const KEY="gantt_sheet_url_proxy_v1"
+  const STATUS_COLORS={"On track":"#22c55e","At risk":"#f59e0b","Blocked":"#ef4444","Vetting in progress":"#f59e0b","Under review":"#f59e0b","Editing":"#22c55e","Not started":"#ef4444","Design to follow":"#f59e0b","Pending":"#ef4444"}
+  function color(s){return STATUS_COLORS[s]||"#4cc9f0"}
+  function toDate(s){const d=new Date(s);return isNaN(d)?null:d}
+  function draw(rows){
+    const y=[],xs=[],xf=[],txt=[],col=[],ps=[],pf=[],pt=[]
+    rows.forEach(r=>{y.push(r.Activity);const s=toDate(r.Start),f=toDate(r.Finish);const p=Math.max(0,Math.min(100,Number(r.Progress||0)))
+      xs.push(s);xf.push(f);txt.push(`${r.Activity}<br>${r.Description||""}<br>Status: ${r.Status||""}<br>Progress: ${p}%`);col.push(color(r.Status||""))
+      if(s&&f){const d=f-s;ps.push(s);pf.push(new Date(s.getTime()+d*(p/100)));pt.push(`${p}%`)}else{ps.push(null);pf.push(null);pt.push(`${p}%`)} })
+    const bars={type:"bar",orientation:"h",y:y,x:xf.map((f,i)=>(f&&xs[i])?((f-xs[i])/(1000*3600*24)):0),base:xs.map(s=>s?s:0),text:txt,hovertemplate:"%{text}<extra></extra>",marker:{color:col}}
+    const prog={type:"bar",orientation:"h",y:y,x:pf.map((f,i)=>(f&&ps[i])?((f-ps[i])/(1000*3600*24)):0),base:ps.map(s=>s?s:0),marker:{color:"#60a5fa"},hovertemplate:"Progress: %{text}<extra></extra>",text:pt,opacity:.7}
+    const layout={barmode:"overlay",paper_bgcolor:"rgba(0,0,0,0)",plot_bgcolor:"rgba(0,0,0,0)",margin:{l:220,r:30,t:10,b:50},xaxis:{type:"date",gridcolor:"#1f2430",tickfont:{color:"#8a93a6"}},yaxis:{autorange:"reversed",gridcolor:"#1f2430",tickfont:{color:"#e6ebf5"}},showlegend:false}
+    Plotly.newPlot("chart",[bars,prog],layout,{responsive:true,displaylogo:false})
+  }
+  function parse(csv){const out=[];Papa.parse(csv,{header:true,skipEmptyLines:true,complete:res=>{(res.data||[]).forEach(r=>out.push({Activity:r.Activity?.trim()||"",Description:r.Description?.trim()||"",Status:r.Status?.trim()||"",Start:r.Start?.trim()||"",Finish:r.Finish?.trim()||"",Progress:r.Progress?.trim()||"0"}));draw(out);document.getElementById("updated").textContent="Loaded — "+new Date().toISOString().slice(0,16).replace("T"," ")}})}
+  async function load(){
+    const raw=localStorage.getItem(KEY)||"";if(!raw){document.getElementById("updated").textContent="Paste a link and click Save URL";return}
+    const endpoint=`/.netlify/functions/fetch-csv?url=${encodeURIComponent(raw)}&cb=${Date.now()}`
+    document.getElementById("using").textContent="Using: "+endpoint
+    const r=await fetch(endpoint,{cache:"no-store"}); if(!r.ok){alert("Fetch failed: HTTP "+r.status); return}
+    const text=await r.text(); parse(text)
+  }
+  document.getElementById("save").addEventListener("click",()=>{const v=document.getElementById("sheetUrl").value.trim();if(!v)return alert("Paste your Google Sheets share link.");localStorage.setItem(KEY,v);load()})
+  document.getElementById("refresh").addEventListener("click",load)
+  document.getElementById("test").addEventListener("click",()=>{const v=document.getElementById("sheetUrl").value.trim();if(!v)return alert("Paste your Google Sheets share link.");const u=`/.netlify/functions/fetch-csv?url=${encodeURIComponent(v)}&cb=${Date.now()}`;window.open(u,"_blank")})
+  ;(function(){const v=localStorage.getItem(KEY)||"";document.getElementById("sheetUrl").value=v; if(v)load()})()
+</script>
+</body>
+</html>
